@@ -1,0 +1,7 @@
+Copia aquí tus 6 archivos de música en WAV (o MP3):
+track1.wav
+track2.wav
+track3.wav
+track4.wav
+track5.wav
+track6.wav
