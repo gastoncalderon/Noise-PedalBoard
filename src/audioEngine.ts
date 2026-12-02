@@ -23,16 +23,12 @@ export class AudioEngine {
   private startTime = 0; private pauseOffset = 0;
   private playerGain: GainNode | null = null; private masterGain: GainNode | null = null;
   private masterLimiter: DynamicsCompressorNode | null = null; private analyser: AnalyserNode | null = null;
-  private isWorkletLoaded = false; private currentPlaybackRate = 1.0; private currentPitchRatio = 1.0;
+  private currentPlaybackRate = 1.0; private currentPitchRatio = 1.0;
+  private pitchTempoEnabled = false; private pitchTempoId = "pedal-pitch";
   private pedalNodes: Map<string, PedalAudioNodes> = new Map(); private cables: CableConnection[] = [];
   private onTrackChangeListeners: ((idx: number) => void)[] = []; private onPlayStateListeners: ((p: boolean) => void)[] = [];
-  private async loadPitchWorklet() {
-    if (this.isWorkletLoaded || !this.ctx) return;
-    const code = "class PitchShifterProcessor extends AudioWorkletProcessor { constructor() { super(); this.bufferSize = 8192; this.bufL = new Float32Array(8192); this.bufR = new Float32Array(8192); this.writeIdx = 0; this.ratio = 1.0; this.grain = 2048; this.p0 = 0.0; this.p1 = 0.5; this.port.onmessage = (e) => { if (e.data && e.data.pitchRatio !== undefined) this.ratio = Math.max(0.25, Math.min(4.0, Number(e.data.pitchRatio))); }; } process(inputs, outputs) { const input = inputs[0]; const output = outputs[0]; if (!input || !input[0] || !output || !output[0]) return true; const inL = input[0]; const inR = input[1] || input[0]; const outL = output[0]; const outR = output[1] || output[0]; for (let i = 0; i < inL.length; i++) { this.bufL[this.writeIdx] = inL[i]; this.bufR[this.writeIdx] = inR[i]; const pos0 = (this.writeIdx - this.p0 * this.grain + 8192) % 8192; const i0 = Math.floor(pos0); const f0 = pos0 - i0; const i0n = (i0 + 1) % 8192; const w0 = 0.5 * (1 - Math.cos(6.283185 * this.p0)); const pos1 = (this.writeIdx - this.p1 * this.grain + 8192) % 8192; const i1 = Math.floor(pos1); const f1 = pos1 - i1; const i1n = (i1 + 1) % 8192; const w1 = 0.5 * (1 - Math.cos(6.283185 * this.p1)); outL[i] = (this.bufL[i0]*(1-f0)+this.bufL[i0n]*f0)*w0 + (this.bufL[i1]*(1-f1)+this.bufL[i1n]*f1)*w1; outR[i] = (this.bufR[i0]*(1-f0)+this.bufR[i0n]*f0)*w0 + (this.bufR[i1]*(1-f1)+this.bufR[i1n]*f1)*w1; this.writeIdx = (this.writeIdx + 1) % 8192; const delta = (1.0 - this.ratio) / this.grain; this.p0 = (this.p0 + delta + 1.0) % 1.0; this.p1 = (this.p1 + delta + 1.0) % 1.0; } return true; } } registerProcessor(\"pitch-shifter-processor\", PitchShifterProcessor);";
-    try { const url = URL.createObjectURL(new Blob([code], { type: "application/javascript" })); await this.ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url); this.isWorkletLoaded = true; } catch (_) {}
-  }
   public getAudioContext(): AudioContext {
-    if (!this.ctx) { const Ctx = window.AudioContext || (window as any).webkitAudioContext; this.ctx = new Ctx(); }
+    if (!this.ctx) { this.ctx = new AudioContext(); }
     if (this.ctx.state === "suspended") this.ctx.resume(); return this.ctx;
   }
   public init() {
@@ -79,7 +75,8 @@ export class AudioEngine {
     const buf = this.ensureTrackBuffer(this.currentTrackIndex);
     this.sourceNode = ctx.createBufferSource(); this.sourceNode.buffer = buf; this.sourceNode.loop = true;
     if (this.playerGain) this.sourceNode.connect(this.playerGain);
-    this.sourceNode.playbackRate.setValueAtTime(this.currentPlaybackRate, ctx.currentTime);
+    const activeRate = (this.pitchTempoEnabled && this.isPedalConnected(this.pitchTempoId)) ? this.currentPlaybackRate : 1.0;
+    this.sourceNode.playbackRate.setValueAtTime(activeRate, ctx.currentTime);
     const off = startOffset % buf.duration; this.sourceNode.start(0, off);
     this.startTime = ctx.currentTime - off; this.pauseOffset = off; this.isPlaying = true;
     this.notifyPlayState(); this.notifyTrackChange();
@@ -101,10 +98,14 @@ export class AudioEngine {
     const { cleanup, updateParams } = this.buildEffectDSP(pedal.type, effectIn, effectOut, pedal.params);
     this.pedalNodes.set(pedal.id, { inputGain, dryGain, wetGain, outputGain, effectIn, effectOut, cleanup, updateParams });
   }
+  private isPedalConnected(id: string) { return this.cables.some(c => c.fromPedalId === id || c.toPedalId === id); }
+  private syncRate() { if (this.sourceNode && this.ctx) { const r = (this.pitchTempoEnabled && this.isPedalConnected(this.pitchTempoId)) ? this.currentPlaybackRate : 1.0; this.sourceNode.playbackRate.setTargetAtTime(r, this.ctx.currentTime, 0.015); } }
   public updatePedalState(pedal: PedalState) {
     const n = this.pedalNodes.get(pedal.id); if (!n) return;
+    if (pedal.type === "pitchTempo") { this.pitchTempoId = pedal.id; this.pitchTempoEnabled = pedal.enabled; }
     this.updatePedalGains(n.dryGain, n.wetGain, pedal.mix, pedal.enabled);
-    if (n.updateParams) n.updateParams(pedal.params);
+    if (n.updateParams) n.updateParams({ ...pedal.params, __enabled: pedal.enabled });
+    if (pedal.type === "pitchTempo") this.syncRate();
   }
   private updatePedalGains(dry: GainNode, wet: GainNode, mix: number, enabled: boolean) {
     if (!this.ctx) return; const t = this.ctx.currentTime;
@@ -113,17 +114,30 @@ export class AudioEngine {
   private buildEffectDSP(type: string, effectIn: GainNode, effectOut: GainNode, params: Record<string, any>) {
     const ctx = this.getAudioContext();
     if (type === "pitchTempo") {
-      let workletNode: AudioWorkletNode | null = null; const pass = ctx.createGain(); effectIn.connect(pass); pass.connect(effectOut);
-      const attach = () => { if (!this.ctx || !this.isWorkletLoaded || workletNode) return; try { workletNode = new AudioWorkletNode(this.ctx, "pitch-shifter-processor", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] }); pass.disconnect(); effectIn.connect(workletNode); workletNode.connect(effectOut); workletNode.port.postMessage({ pitchRatio: this.currentPitchRatio }); } catch (_) {} };
-      if (this.isWorkletLoaded) attach(); else this.loadPitchWorklet().then(attach);
+      const gt = 0.08, sr = ctx.sampleRate, len = Math.floor(sr * gt);
+      const mk = (off: number) => { const b = ctx.createBuffer(2, len, sr), c0 = b.getChannelData(0), c1 = b.getChannelData(1); for (let i=0;i<len;i++){ const p=((i/len)+off)%1; c0[i]=p*gt; c1[i]=0.5*(1-Math.cos(6.283185*p)); } return b; };
+      const mA = ctx.createBufferSource(), mB = ctx.createBufferSource(); mA.buffer = mk(0); mB.buffer = mk(0.5); mA.loop = true; mB.loop = true;
+      const sA = ctx.createChannelSplitter(2), sB = ctx.createChannelSplitter(2); mA.connect(sA); mB.connect(sB);
+      const dA = ctx.createDelay(0.5), dB = ctx.createDelay(0.5), sgA = ctx.createGain(), sgB = ctx.createGain(), wgA = ctx.createGain(), wgB = ctx.createGain();
+      wgA.gain.value = 0; wgB.gain.value = 0;
+      sA.connect(sgA, 0); sgA.connect(dA.delayTime); sA.connect(wgA.gain, 1);
+      sB.connect(sgB, 0); sgB.connect(dB.delayTime); sB.connect(wgB.gain, 1);
+      const pass = ctx.createGain(), sout = ctx.createGain();
+      effectIn.connect(pass); pass.connect(effectOut);
+      effectIn.connect(dA); dA.connect(wgA); wgA.connect(sout);
+      effectIn.connect(dB); dB.connect(wgB); wgB.connect(sout); sout.connect(effectOut);
+      mA.start(ctx.currentTime + 0.02); mB.start(ctx.currentTime + 0.02);
       const apply = (p: Record<string, any>) => {
+        const en = p.__enabled !== undefined ? Boolean(p.__enabled) : this.pitchTempoEnabled;
         const pitch = Number(p.pitch ?? 0), tempo = Number(p.tempo ?? 1.0), linked = Boolean(p.linked);
-        this.currentPlaybackRate = tempo;
-        this.currentPitchRatio = linked ? 1.0 : Math.pow(2, pitch / 12) / tempo;
-        if (this.sourceNode && this.ctx) this.sourceNode.playbackRate.setValueAtTime(this.currentPlaybackRate, this.ctx.currentTime);
-        if (workletNode) workletNode.port.postMessage({ pitchRatio: this.currentPitchRatio });
+        this.currentPlaybackRate = en ? tempo : 1.0;
+        const ratio = en ? (linked ? 1.0 : Math.pow(2, pitch / 12) / tempo) : 1.0;
+        this.currentPitchRatio = ratio; this.syncRate(); const now = ctx.currentTime;
+        if (Math.abs(ratio - 1) < 0.005) { pass.gain.setTargetAtTime(1, now, 0.015); sout.gain.setTargetAtTime(0, now, 0.015); }
+        else if (ratio > 1) { pass.gain.setTargetAtTime(0, now, 0.015); sout.gain.setTargetAtTime(1, now, 0.015); dA.delayTime.setValueAtTime(gt, now); dB.delayTime.setValueAtTime(gt, now); sgA.gain.setValueAtTime(-1, now); sgB.gain.setValueAtTime(-1, now); const mr = Math.max(0.005, ratio - 1); mA.playbackRate.setValueAtTime(mr, now); mB.playbackRate.setValueAtTime(mr, now); }
+        else { pass.gain.setTargetAtTime(0, now, 0.015); sout.gain.setTargetAtTime(1, now, 0.015); dA.delayTime.setValueAtTime(0, now); dB.delayTime.setValueAtTime(0, now); sgA.gain.setValueAtTime(1, now); sgB.gain.setValueAtTime(1, now); const mr = Math.max(0.005, 1 - ratio); mA.playbackRate.setValueAtTime(mr, now); mB.playbackRate.setValueAtTime(mr, now); }
       };
-      apply(params); return { updateParams: apply };
+      apply({ ...params, __enabled: false }); return { updateParams: apply };
     } else if (type === "distortion") {
       const pre = ctx.createGain(), shaper = ctx.createWaveShaper(), tone = ctx.createBiquadFilter(), post = ctx.createGain();
       tone.type = "lowpass"; shaper.oversample = "4x";
@@ -156,7 +170,7 @@ export class AudioEngine {
     }
     effectIn.connect(effectOut); return {};
   }
-  public updateCables(cables: CableConnection[]) { this.cables = [...cables]; this.rebuildAudioGraph(); }
+  public updateCables(cables: CableConnection[]) { this.cables = [...cables]; this.rebuildAudioGraph(); this.syncRate(); }
   private rebuildAudioGraph() {
     if (!this.playerGain || !this.masterGain) return;
     try { this.playerGain.disconnect(); } catch (_) {}

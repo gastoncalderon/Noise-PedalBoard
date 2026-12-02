@@ -8,7 +8,7 @@ import { Jack } from "./components/Jack";
 import { Knob } from "./components/Knob";
 import { RefreshCw, Cable, Volume2 } from "lucide-react";
 const INITIAL_PEDALS: PedalState[] = [
-  { id: "pedal-pitch", type: "pitchTempo", name: "pitchTempo", title: "SPECTRAL WARP", color: "#f59e0b", x: 320, y: 30, enabled: false, mix: 0.85, params: { pitch: 0, tempo: 1.0, linked: false } },
+  { id: "pedal-pitch", type: "pitchTempo", name: "pitchTempo", title: "SPECTRAL WARP", color: "#f59e0b", x: 320, y: 30, enabled: false, mix: 1.0, params: { pitch: 0, tempo: 1.0, linked: false } },
   { id: "pedal-glitch", type: "glitch", name: "glitch", title: "CIRCUIT SLICER", color: "#06b6d4", x: 630, y: 30, enabled: false, mix: 0.75, params: { mode: "stutter", rate: 0.65, depth: 0.8, feedback: 0.35 } },
   { id: "pedal-dist", type: "distortion", name: "distortion", title: "HARSH OVERLOAD", color: "#ef4444", x: 940, y: 30, enabled: false, mix: 0.9, params: { drive: 0.65, tone: 0.55, fuzz: 0.3 } },
   { id: "pedal-delay", type: "delay", name: "delay", title: "MAGNETIC ECHO", color: "#10b981", x: 470, y: 450, enabled: false, mix: 0.55, params: { preset: "tape", time: 0.28, feedback: 0.6, cutoff: 3500 } },
