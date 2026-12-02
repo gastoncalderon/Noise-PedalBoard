@@ -27,6 +27,7 @@ export class AudioEngine {
   private pitchTempoEnabled = false; private pitchTempoId = "pedal-pitch";
   private pedalNodes: Map<string, PedalAudioNodes> = new Map(); private cables: CableConnection[] = [];
   private onTrackChangeListeners: ((idx: number) => void)[] = []; private onPlayStateListeners: ((p: boolean) => void)[] = [];
+  private pendingFetches: Map<number, Promise<void>> = new Map();
   public getAudioContext(): AudioContext {
     if (!this.ctx) { this.ctx = new AudioContext(); }
     if (this.ctx.state === "suspended") this.ctx.resume(); return this.ctx;
@@ -40,8 +41,7 @@ export class AudioEngine {
       this.masterGain.connect(this.masterLimiter); this.masterLimiter.connect(this.analyser); this.analyser.connect(ctx.destination);
       this.playerGain = ctx.createGain(); this.playerGain.gain.setValueAtTime(1.0, ctx.currentTime);
     }
-    this.ensureTrackBuffer(this.currentTrackIndex);
-    this.tracks.forEach((_, idx) => this.tryFetchCustomWav(idx));
+    this.tracks.forEach((_, idx) => { if (!this.pendingFetches.has(idx)) this.pendingFetches.set(idx, this.tryFetchCustomWav(idx)); });
   }
   private async tryFetchCustomWav(idx: number) {
     for (const ext of ["wav", "mp3", "ogg", "m4a"]) {
@@ -49,11 +49,12 @@ export class AudioEngine {
         const res = await fetch("./tracks/track" + (idx + 1) + "." + ext);
         if (!res.ok || (res.headers.get("content-type") || "").includes("text/html")) continue;
         const decoded = await this.getAudioContext().decodeAudioData(await res.arrayBuffer());
-        this.tracks[idx].buffer = decoded; this.tracks[idx].duration = Math.round(decoded.duration);
-        this.tracks[idx].name = "0" + (idx + 1) + ". Track " + (idx + 1) + " (" + ext.toUpperCase() + ")";
-        this.tracks[idx].type = "custom"; this.notifyTrackChange(); return;
+        const up = [...this.tracks];
+        up[idx] = { ...up[idx], buffer: decoded, duration: Math.round(decoded.duration), name: "0" + (idx + 1) + ". Track " + (idx + 1) + " (" + ext.toUpperCase() + ")", type: "custom" };
+        this.tracks = up; this.notifyTrackChange(); return;
       } catch (_) {}
     }
+    this.ensureTrackBuffer(idx); this.notifyTrackChange();
   }
   public getAnalyser() { return this.analyser; }
   public getTracks() { return this.tracks; }
@@ -68,8 +69,10 @@ export class AudioEngine {
   }
   private ensureTrackBuffer(idx: number) { if (this.tracks[idx]?.buffer) return this.tracks[idx].buffer!; const b = buildNoiseBuffer(this.getAudioContext(), idx); if (this.tracks[idx]) this.tracks[idx].buffer = b; return b; }
   public play() { this.playTrack(this.currentTrackIndex, this.pauseOffset); }
-  public playTrack(idx: number, startOffset = 0) {
+  public async playTrack(idx: number, startOffset = 0) {
     const ctx = this.getAudioContext(); this.init();
+    const target = Math.max(0, Math.min(this.tracks.length - 1, idx));
+    const p = this.pendingFetches.get(target); if (p) await p;
     if (this.sourceNode) { try { this.sourceNode.stop(); this.sourceNode.disconnect(); } catch (_) {} }
     this.currentTrackIndex = Math.max(0, Math.min(this.tracks.length - 1, idx));
     const buf = this.ensureTrackBuffer(this.currentTrackIndex);

@@ -1,8 +1,8 @@
 import { TrackItem } from "./types";
 export const DEFAULT_TRACKS: TrackItem[] = [
-  { id: "track-1", name: "01. Harsh Noise Wall", type: "procedural", duration: 12, description: "Clipped pink noise & sub rumblings" },
-  { id: "track-2", name: "02. Cyber Drone", type: "procedural", duration: 14, description: "FM metallic modulation with sub-bass" },
-  { id: "track-3", name: "03. Circuit Bent Glitch", type: "procedural", duration: 10, description: "Bitcrushed clicks and clock jitter" }
+  { id: "track-1", name: "01. Track 1", type: "custom", duration: 0, description: "Cargando track1.wav..." },
+  { id: "track-2", name: "02. Track 2", type: "custom", duration: 0, description: "Cargando track2.wav..." },
+  { id: "track-3", name: "03. Track 3", type: "custom", duration: 0, description: "Cargando track3.wav..." }
 ];
 export function buildNoiseBuffer(ctx: AudioContext, trackIndex: number): AudioBuffer {
   const duration = DEFAULT_TRACKS[trackIndex]?.duration || 12;
