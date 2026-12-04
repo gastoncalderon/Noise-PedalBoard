@@ -28,6 +28,8 @@ export class AudioEngine {
   private pedalNodes: Map<string, PedalAudioNodes> = new Map(); private cables: CableConnection[] = [];
   private onTrackChangeListeners: ((idx: number) => void)[] = []; private onPlayStateListeners: ((p: boolean) => void)[] = [];
   private pendingFetches: Map<number, Promise<void>> = new Map();
+  private micStream: MediaStream | null = null; private micSource: MediaStreamAudioSourceNode | null = null; private micGain: GainNode | null = null;
+  private micEnabled = false; private micLevel = 1.0; private onMicStateListeners: ((on: boolean) => void)[] = [];
   public getAudioContext(): AudioContext {
     if (!this.ctx) { this.ctx = new AudioContext(); }
     if (this.ctx.state === "suspended") this.ctx.resume(); return this.ctx;
@@ -55,6 +57,32 @@ export class AudioEngine {
       } catch (_) {}
     }
     this.ensureTrackBuffer(idx); this.notifyTrackChange();
+  }
+  public getMicEnabled() { return this.micEnabled; }
+  public addMicStateListener(cb: (on: boolean) => void) { this.onMicStateListeners.push(cb); }
+  private notifyMicState() { this.onMicStateListeners.forEach(cb => cb(this.micEnabled)); }
+  public async enableMic(): Promise<void> {
+    if (this.micEnabled) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("unsupported");
+    this.init();
+    const ctx = this.getAudioContext();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    this.micStream = stream;
+    this.micSource = ctx.createMediaStreamSource(stream);
+    this.micGain = ctx.createGain(); this.micGain.gain.setValueAtTime(this.micLevel, ctx.currentTime);
+    this.micSource.connect(this.micGain);
+    if (this.playerGain) this.micGain.connect(this.playerGain);
+    this.micEnabled = true; this.notifyMicState();
+  }
+  public disableMic() {
+    if (this.micSource) { try { this.micSource.disconnect(); } catch (_) {} this.micSource = null; }
+    if (this.micGain) { try { this.micGain.disconnect(); } catch (_) {} this.micGain = null; }
+    if (this.micStream) { this.micStream.getTracks().forEach(t => t.stop()); this.micStream = null; }
+    this.micEnabled = false; this.notifyMicState();
+  }
+  public setMicLevel(v: number) {
+    this.micLevel = Math.max(0, Math.min(2, v));
+    if (this.micGain && this.ctx) this.micGain.gain.setTargetAtTime(this.micLevel, this.ctx.currentTime, 0.01);
   }
   public getAnalyser() { return this.analyser; }
   public getTracks() { return this.tracks; }
