@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Play, Pause, SkipBack, SkipForward, Upload, Waves, Radio } from "lucide-react";
+import { Play, Pause, SkipBack, SkipForward, Upload, Waves, Radio, Mic, MicOff } from "lucide-react";
 import { audioEngine } from "../audioEngine";
 import { TrackItem } from "../types";
 import { Jack } from "./Jack";
@@ -10,11 +10,15 @@ export function Mp4Player({ onStartDragCable, onFinishDragCable, onJackClick, ac
   const [tracks, setTracks] = useState<TrackItem[]>([]);
   const [currentTime, setCurrentTime] = useState(0);
   const [showMenu, setShowMenu] = useState(false);
+  const [micOn, setMicOn] = useState(false);
+  const [micLevel, setMicLevel] = useState(1);
+  const [micError, setMicError] = useState("");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     setTracks([...audioEngine.getTracks()]);
     audioEngine.addPlayStateListener(setIsPlaying);
+    audioEngine.addMicStateListener(setMicOn);
     audioEngine.addTrackChangeListener((idx) => { setCurrentIdx(idx); setTracks([...audioEngine.getTracks()]); });
     let animId: number;
     const update = () => { setCurrentTime(audioEngine.getCurrentTime()); animId = requestAnimationFrame(update); };
@@ -26,7 +30,7 @@ export function Mp4Player({ onStartDragCable, onFinishDragCable, onJackClick, ac
     const draw = () => {
       const analyser = audioEngine.getAnalyser(); const midY = canvas.height / 2;
       ctx.fillStyle = "#0c1017"; ctx.fillRect(0, 0, canvas.width, canvas.height);
-      if (analyser && isPlaying) {
+      if (analyser && (isPlaying || micOn)) {
         analyser.getByteTimeDomainData(dataArray); ctx.lineWidth = 2.5; ctx.strokeStyle = "#34d399"; ctx.beginPath();
         const sliceWidth = canvas.width / dataArray.length; let x = 0;
         for (let i = 0; i < dataArray.length; i++) { const y = midY + ((dataArray[i] / 128.0) - 1.0) * (canvas.height * 0.44); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); x += sliceWidth; }
@@ -35,8 +39,13 @@ export function Mp4Player({ onStartDragCable, onFinishDragCable, onJackClick, ac
       animId = requestAnimationFrame(draw);
     };
     animId = requestAnimationFrame(draw); return () => cancelAnimationFrame(animId);
-  }, [isPlaying]);
+  }, [isPlaying, micOn]);
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => { const file = e.target.files?.[0]; if (file) { await audioEngine.loadUserTrack(file); setTracks([...audioEngine.getTracks()]); } };
+  const toggleMic = async () => {
+    if (micOn) { audioEngine.disableMic(); setMicError(""); return; }
+    try { setMicError(""); await audioEngine.enableMic(); audioEngine.setMicLevel(micLevel); }
+    catch (err: any) { setMicError(err && err.message === "unsupported" ? "Mic no disponible" : "Permiso de mic denegado"); }
+  };
   const currentTrack = tracks[currentIdx] || { name: "Noise Track", description: "", duration: 12 };
   const formatTime = (s: number) => Math.floor(s / 60) + ":" + (Math.floor(s % 60) < 10 ? "0" : "") + Math.floor(s % 60);
   return (
@@ -48,7 +57,7 @@ export function Mp4Player({ onStartDragCable, onFinishDragCable, onJackClick, ac
         </div>
       </div>
       <div className="w-full bg-black rounded-xl p-2.5 mt-2.5 border border-neutral-800 flex flex-col">
-        <div className="flex justify-between text-[10px] font-mono text-neutral-300 pb-1 border-b border-neutral-800"><span>08:00</span><span>{isPlaying ? "PLAY" : "PAUSE"}</span><span>100%</span></div>
+        <div className="flex justify-between text-[10px] font-mono text-neutral-300 pb-1 border-b border-neutral-800"><span>08:00</span><span>{micOn ? (isPlaying ? "PLAY + MIC" : "MIC") : (isPlaying ? "PLAY" : "PAUSE")}</span><span>100%</span></div>
         {showMenu ? (
           <div className="h-32 overflow-y-auto py-1 space-y-1 font-mono text-xs">
             {tracks.map((t, idx) => <button key={t.id} onClick={() => { audioEngine.selectTrack(idx); setShowMenu(false); }} className={"w-full text-left px-2 py-1 rounded text-[11px] truncate " + (currentIdx === idx ? "bg-amber-500 text-black font-bold" : "text-neutral-300")}>{t.name}</button>)}
@@ -60,6 +69,15 @@ export function Mp4Player({ onStartDragCable, onFinishDragCable, onJackClick, ac
             <div className="w-full flex justify-between text-[9px] font-mono text-neutral-400 mt-1"><span>{formatTime(currentTime)}</span><span>{formatTime(currentTrack.duration)}</span></div>
           </div>
         )}
+      </div>
+      <div className="w-full mt-2.5 px-1">
+        <div className="flex items-center gap-2">
+          <button onClick={toggleMic} className={"flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold font-mono border " + (micOn ? "bg-red-500 text-white border-red-600" : "bg-neutral-200 text-neutral-700 border-neutral-400")}>
+            {micOn ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}MIC {micOn ? "ON" : "OFF"}
+          </button>
+          <input type="range" min={0} max={2} step={0.01} value={micLevel} onChange={(e) => { const v = Number(e.target.value); setMicLevel(v); audioEngine.setMicLevel(v); }} className="flex-1 h-1 accent-red-500" title="Volumen del micrófono" />
+        </div>
+        {micError ? <div className="text-[9px] font-mono text-red-600 mt-1 text-center">{micError}</div> : micOn ? <div className="text-[9px] font-mono text-neutral-600 mt-1 text-center">Usá auriculares para evitar acople</div> : null}
       </div>
       <input ref={fileInputRef} type="file" accept="audio/*" className="hidden" onChange={handleFileUpload} />
       <div className="mt-4 mb-2 relative w-36 h-36 rounded-full bg-white border border-neutral-300 flex items-center justify-center">
